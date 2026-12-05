@@ -1,172 +1,185 @@
-# Ecommerce Backend â€” FastAPI + PostgreSQL
+# Ecommerce FastAPI Backend
 
-FastAPI ecommerce backend with cookie-based JWT authentication, product catalog,
-cart, and order workflows.
+A REST API for an online store, built with FastAPI, PostgreSQL, and Redis.
 
-## Setup
+## Features
+
+- Cookie-based JWT authentication with refresh-token rotation and revocation
+- Product and category catalog with admin-only write access
+- User-owned carts with stock validation
+- Checkout, order history, cancellation, and inventory updates
+- Razorpay payment order creation and server-side payment verification
+- Alembic database migrations and isolated API/database tests
+
+## Technology
+
+- Python 3.12+
+- FastAPI and Pydantic
+- SQLAlchemy async ORM with PostgreSQL
+- Redis for refresh-token revocation
+- Alembic for database migrations
+- Docker Compose for local PostgreSQL and Redis
+
+## Local setup
+
+The commands below use Git Bash on Windows. Docker Desktop must be running.
 
 ```bash
-# 1. Create and activate a virtualenv
-python -m venv venv
-source venv/bin/activate      # Windows: venv\Scripts\activate
+git clone https://github.com/amgowda42/ecommerce-fastapi-backend.git
+cd ecommerce-fastapi-backend
 
-# 2. Install dependencies
-pip install -r requirements.txt
+python -m venv .venv
+source .venv/Scripts/activate
+python -m pip install -r requirements.txt
 
-# 3. Copy env file and set JWT_SECRET_KEY and REDIS_URL
 cp .env.example .env
-
-# 4. Start Postgres and Redis
-docker compose up -d
-
-# 5. Apply database migrations
-python -m alembic upgrade head
-
-# 6. Run the API
-uvicorn app.main:app --reload
 ```
 
-Docs at http://localhost:8000/docs (Swagger UI won't show cookie auth working
-correctly by default â€” test with curl/Postman/your frontend instead, see below).
+Edit `.env` before starting the application:
 
-## Auth flow
+- Keep `DATABASE_URL` and `REDIS_URL` aligned with your local Docker services.
+- Replace `JWT_SECRET_KEY` with a strong random value. For example:
+  `python -c "import secrets; print(secrets.token_urlsafe(48))"`
+- Razorpay credentials are optional until you enable payments. Use test-mode
+  keys and keep the secret key out of source control.
 
-| Endpoint             | Method | What it does                                                        |
-|-----------------------|--------|-----------------------------------------------------------------------|
-| `/auth/signup`         | POST   | Create a user (hashes password with bcrypt)                          |
-| `/auth/login`          | POST   | Verify credentials, set `access_token` + `refresh_token` cookies     |
-| `/auth/refresh`        | POST   | Atomically consumes the refresh token and rotates both cookies       |
-| `/auth/logout`         | POST   | Revokes the refresh token and clears both cookies                    |
-| `/auth/me`             | GET    | Reads `access_token` cookie, returns the current user                |
+The Compose file uses local-development credentials and must not be used as-is
+for production.
 
-## Catalog API
+Start the services, apply migrations, and run the API:
 
-| Endpoint | Methods | Access |
-|----------|---------|--------|
-| `/categories` | GET, POST | Public read; admin-only write |
-| `/categories/{category_id}` | GET, PATCH, DELETE | Public read; admin-only write |
-| `/products` | GET, POST | Public read; admin-only write |
-| `/products/{product_id}` | GET, PATCH, DELETE | Public read; admin-only write |
-| `/cart` | GET, DELETE | Login required |
-| `/cart/items` | POST | Login required |
-| `/cart/items/{item_id}` | PATCH, DELETE | Login required |
-| `/orders/checkout` | POST | Login required |
-| `/orders` | GET | Login required; own orders only |
-| `/orders/{order_id}` | GET | Login required; own orders only |
-| `/orders/{order_id}/cancel` | POST | Login required; own pending orders only |
-| `/orders/{order_id}/payment` | POST | Login required; creates/reuses an expiring Razorpay payment order |
-| `/orders/{order_id}/payment/verify` | POST | Login required; verifies and captures a Razorpay payment |
-
-Product listing supports `category_id`, `offset`, and `limit` query parameters.
-Only active products appear in public product reads. Category deletion is
-rejected while products are assigned to it. Product and category slugs must be
-unique. Admin-only operations use the user's `is_admin` flag; provisioning an
-admin must be done through a trusted database or deployment process.
-
-Each user has one persistent cart. Adding an existing product increases its
-quantity; cart changes validate current stock but do not reserve inventory.
-Cart totals use current product prices, and checkout must recheck both price
-and stock. A product cannot be deleted while it is referenced by a cart.
-
-Checkout snapshots the shipping address, product names, and prices into an
-order. It creates an unpaid `pending` order, atomically decrements stock, and
-empties the cart. Cancelling a pending order restores stock. A successful
-Razorpay payment changes its status to `paid`. Tax and shipping charges are not
-implemented yet.
-
-**Razorpay payments**
-
-Set `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` in `.env` using Razorpay test
-credentials before enabling checkout payments. The API creates a Razorpay order
-for the pending backend order and returns the public key ID, provider order ID,
-amount in paise, and currency. The frontend completes Razorpay Checkout and
-sends `razorpay_order_id`, `razorpay_payment_id`, and `razorpay_signature` to
-the verification endpoint. The backend validates the signature, confirms the
-provider order/amount/currency, captures authorized payments, and marks the
-order `paid` only after Razorpay reports it captured. Payment sessions expire
-after 15 minutes. Never expose the key secret to a frontend or commit it.
-
-This integration does not yet include Razorpay webhooks, refunds, tax, or
-shipping charges; use test credentials until those production workflows are
-implemented and configured.
-
-Refresh tokens carry unique IDs and are stored in Redis's revocation set until
-their original expiry. Refresh atomically revokes the presented token before
-issuing a replacement, so a replayed token is rejected. Logout revokes the
-refresh token and clears the cookies. Existing access tokens remain valid until
-their short expiry; Redis must be available for the API to start and handle
-refresh/logout requests.
-The Compose Redis service is exposed on `localhost:6380` (container port
-`6379`); `REDIS_URL` in `.env` should use `redis://localhost:6380/0`.
-
-**Cookie details**
-- `access_token`: httpOnly, ~15 min, path `/` (sent on every request)
-- `refresh_token`: httpOnly, ~7 days, path `/auth` only (never leaves the auth routes)
-- `secure` flag turns on automatically when `ENVIRONMENT=production`
-- Your frontend must call these with `credentials: "include"` (fetch) or
-  `withCredentials: true` (axios), and CORS `allow_origins` in `app/main.py`
-  must list your exact frontend origin (not `*`) for cookies to work cross-origin.
-
-**Testing with curl** (cookie jar keeps the cookies between calls):
 ```bash
-curl -c cookies.txt -X POST http://localhost:8000/auth/signup \
-  -H "Content-Type: application/json" \
-  -d '{"email":"a@test.com","full_name":"A Test","password":"password123"}'
-
-curl -c cookies.txt -b cookies.txt -X POST http://localhost:8000/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"email":"a@test.com","password":"password123"}'
-
-curl -b cookies.txt http://localhost:8000/auth/me
+docker compose up -d db redis
+python -m alembic upgrade head
+python -m uvicorn app.main:app --reload
 ```
 
-## Project structure
+The API is available at `http://localhost:8000`. Interactive OpenAPI docs are
+at `http://localhost:8000/docs`.
 
+## Admin account
+
+Sign up through `POST /auth/signup`, then promote the account in your local
+development database using a trusted database session:
+
+```bash
+docker compose exec -T db psql -U postgres -d ecommerce_db \
+  -c "UPDATE users SET is_admin = TRUE WHERE email = 'admin@example.com';"
 ```
-app/
-  core/       config.py (env settings), security.py (hashing + JWT)
-  db/         database.py (async engine/session), base.py (declarative base)
-  models/     SQLAlchemy models (user, category, product, cart, order, payment)
-  schemas/    Pydantic request/response models
-  api/        auth, categories, products, cart, orders, and authentication dependencies
-  main.py     app + CORS + router registration
-alembic/      async-aware migration environment and schema migrations
+
+Replace the example email with the account you registered. Do not expose an
+admin-promotion mechanism through a public API.
+
+## API overview
+
+| Area | Endpoints | Access |
+|---|---|---|
+| Authentication | `POST /auth/signup`, `/auth/login`, `/auth/refresh`, `/auth/logout`; `GET /auth/me` | Signup/login public; user routes use cookies |
+| Categories | `GET /categories`, `GET /categories/{id}` | Public |
+| Categories | `POST /categories`, `PATCH /categories/{id}`, `DELETE /categories/{id}` | Admin |
+| Products | `GET /products`, `GET /products/{id}` | Public; inactive products are hidden |
+| Products | `POST /products`, `PATCH /products/{id}`, `DELETE /products/{id}` | Admin |
+| Cart | `GET /cart`, `DELETE /cart`, `POST /cart/items`, `PATCH` or `DELETE /cart/items/{id}` | Authenticated user; own cart only |
+| Orders | `POST /orders/checkout`, `GET /orders`, `GET /orders/{id}`, `POST /orders/{id}/cancel` | Authenticated user; own orders only |
+| Payments | `POST /orders/{id}/payment`, `POST /orders/{id}/payment/verify` | Authenticated order owner |
+
+Product listing accepts `category_id`, `offset`, and `limit`. Admin access is
+controlled by the user's `is_admin` flag.
+
+## Authentication and cookies
+
+- Login sets an HTTP-only access cookie and refresh cookie.
+- The access cookie is sent to API routes; the refresh cookie is scoped to
+  `/auth`.
+- Refresh tokens are rotated and tracked in Redis to prevent replay.
+- Logout revokes the refresh token. Existing access tokens remain usable until
+  their short expiry.
+- Redis must be available when the API starts.
+- Browser clients must send credentials (`credentials: "include"` for `fetch`
+  or `withCredentials: true` for Axios). Configure CORS with your exact
+  frontend origin; do not use `*` with credentials.
+
+## Razorpay test flow
+
+Configure `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` in `.env` with test-mode
+credentials. Never send the key secret to the frontend.
+
+1. Create a backend order with `POST /orders/checkout`.
+2. Start or reuse its payment session with `POST /orders/{id}/payment`.
+3. Use the returned public key ID, Razorpay order ID, amount (in paise), and
+   currency to open Razorpay Checkout in your frontend.
+4. Send `razorpay_order_id`, `razorpay_payment_id`, and `razorpay_signature`
+   from the Checkout result to `POST /orders/{id}/payment/verify`.
+
+The backend verifies the signature and checks payment status with Razorpay.
+Orders become `paid` only after a captured payment is confirmed. Payment
+sessions expire after 15 minutes. The provider flow is covered with mocked
+gateway calls in tests; configure test credentials to exercise Razorpay itself.
+
+## Database migrations
+
+Apply all migrations with:
+
+```bash
+python -m alembic upgrade head
 ```
 
-## Original roadmap (catalog work is now implemented)
-1. `app/models/product.py`, `category.py` â€” with `app/api/products.py`, `categories.py`
-2. `app/models/cart.py`, `cart_item.py` â€” cart tied to `current_user`
-3. `app/models/order.py`, `order_item.py` â€” checkout, DB transactions
-3. Redis-based refresh-token revocation for effective logout
-5. Role-based access control (`is_admin` is already on the User model â€” add an
-   `require_admin` dependency next to `get_current_user`)
+Create a migration after changing models with:
 
-## Previous remaining modules (orders are now implemented)
-1. `app/models/order.py`, `order_item.py` — checkout and transactional order creation
-2. Redis-based refresh-token revocation for effective logout
+```bash
+python -m alembic revision --autogenerate -m "describe the schema change"
+```
 
-## Remaining production gaps
-1. Razorpay webhooks and payment reconciliation
-2. Refund workflow
-3. Tax and shipping-charge calculation
+Review generated migration files before applying them. Do not edit migrations
+that have already been applied to a shared database. The current migration
+series creates the catalog, cart, order, and payment tables.
 
-## Running tests
+## Tests
 
-The integration tests require a dedicated PostgreSQL database and Redis logical
-database. They refuse to use the application database, migrate only
-`ecommerce_test_db`, and clear that database plus Redis DB 1 before and after
-each test. Do not put production data in either test resource.
+Tests require a dedicated PostgreSQL database and Redis logical database. They
+clear the test database and Redis DB 1 before and after each test. Never point
+these settings at development or production data.
+
+Start the local services and create the test database once:
 
 ```bash
 docker compose up -d db redis
 docker compose exec -T db createdb -U postgres ecommerce_test_db
-source .venv/Scripts/activate
-python -m pip install -r requirements-dev.txt
+```
+
+If `ecommerce_test_db` already exists, skip the `createdb` command. Then set
+the test URLs and run the suite:
+
+```bash
 export TEST_DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/ecommerce_test_db
 export TEST_REDIS_URL=redis://localhost:6380/1
+
+python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-Create `ecommerce_test_db` once; if it already exists, skip the `createdb`
-command. Update the test URL credentials if you changed the Compose PostgreSQL
-password.
+Update the test database URL if you changed the local PostgreSQL credentials.
+
+## Project layout
+
+```text
+app/
+  api/        FastAPI routes and dependencies
+  core/       Settings, security, and Razorpay integration
+  db/         SQLAlchemy base and async database session
+  models/     SQLAlchemy models
+  schemas/    Pydantic request and response schemas
+  main.py     FastAPI application and router registration
+alembic/      Migration environment and schema revisions
+tests/        API, payment, and migration tests
+```
+
+## Not yet implemented
+
+- Razorpay webhooks and payment reconciliation
+- Refunds
+- Tax and shipping-charge calculation
+
+Before deploying, also configure production secrets, HTTPS, database and Redis
+access controls, and frontend-specific CORS origins. Do not use the development
+credentials from Docker Compose in production.
