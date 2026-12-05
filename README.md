@@ -140,6 +140,8 @@ Tests require a dedicated PostgreSQL database and Redis logical database. They
 clear the test database and Redis DB 1 before and after each test. Never point
 these settings at development or production data.
 
+GitHub Actions runs this suite on pushes and pull requests targeting `main`.
+
 Start the local services and create the test database once:
 
 ```bash
